@@ -1,0 +1,726 @@
+// Idées — notes vocales synthétisées
+import { FIREBASE_CONFIG } from './config.js';
+
+const VERSION = '1.0.0';
+const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
+const THEMES = ['Artistique', 'Pratique', 'Web app', 'Autre'];
+// Essayés dans l'ordre si le modèle n'est pas disponible (le premier qui marche est retenu).
+const MODEL_CANDIDATES = ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+
+const $ = (s) => document.querySelector(s);
+const openedAt = Date.now();
+
+// ---------- utilitaires ----------
+const fmtDate = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const fmtShort = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short' });
+const fmtTime = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const dateLabel = (ms) => `${fmtDate.format(ms)} · ${fmtTime.format(ms)}`;
+const listDate = (ms) => {
+  const d = new Date(ms), now = new Date();
+  if (d.toDateString() === now.toDateString()) return fmtTime.format(ms);
+  return fmtShort.format(ms);
+};
+const dur = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const norm = (s) => (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const slug = (t) => norm(t || 'Autre').replace(/[^a-z]+/g, '');
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const FILLERS = /(^|[\s,.;:!?(])(?:e+u+h+|h+e+u+h*|h+u+m+|e+u+m+|b+e+u+h+)(?=$|[\s,.;:!?)])[,]?/gi;
+const cleanFillers = (t) => (t || '').replace(FILLERS, '$1').replace(/\s{2,}/g, ' ').replace(/\s+([,.;:!?])/g, '$1').replace(/,+([.;:!?,])/g, '$1').replace(/^[,\s]+/, '').trim().replace(/^./, (c) => c.toUpperCase());
+
+let toastTimer;
+function toast(msg, ms = 2600) {
+  const el = $('#toast');
+  el.textContent = msg; el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), ms);
+}
+
+function show(id) {
+  for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
+}
+
+// ---------- stockage local de l'audio (IndexedDB) ----------
+const idb = (() => {
+  let dbp;
+  const open = () => dbp ??= new Promise((res, rej) => {
+    const r = indexedDB.open('idees-audio', 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore('audio');
+      r.result.createObjectStore('drafts');
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  const tx = async (store, mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction(store, mode);
+      const req = fn(t.objectStore(store));
+      t.oncomplete = () => res(req?.result);
+      t.onerror = () => rej(t.error);
+    });
+  };
+  return {
+    get: (store, k) => tx(store, 'readonly', (s) => s.get(k)),
+    put: (store, k, v) => tx(store, 'readwrite', (s) => s.put(v, k)),
+    del: (store, k) => tx(store, 'readwrite', (s) => s.delete(k)),
+    keys: (store) => tx(store, 'readonly', (s) => s.getAllKeys()),
+    clear: (store) => tx(store, 'readwrite', (s) => s.clear()),
+  };
+})();
+
+// ---------- configuration ----------
+function loadConfig() {
+  if (FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey) return FIREBASE_CONFIG;
+  try { return JSON.parse(localStorage.getItem('firebaseConfig')); } catch { return null; }
+}
+
+function parseConfigSnippet(text) {
+  const keys = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
+  const cfg = {};
+  for (const k of keys) {
+    const m = text.match(new RegExp(`["']?${k}["']?\\s*:\\s*["']([^"']+)["']`));
+    if (m) cfg[k] = m[1];
+  }
+  if (!cfg.apiKey || !cfg.projectId || !cfg.appId) throw new Error('Il manque apiKey, projectId ou appId.');
+  if (!cfg.authDomain) cfg.authDomain = `${cfg.projectId}.firebaseapp.com`;
+  return cfg;
+}
+
+function setupScreen() {
+  show('setup');
+  $('#setup-save').onclick = () => {
+    try {
+      const cfg = parseConfigSnippet($('#setup-input').value);
+      localStorage.setItem('firebaseConfig', JSON.stringify(cfg));
+      location.reload();
+    } catch (e) { $('#setup-error').textContent = e.message; }
+  };
+}
+
+// ---------- Firebase ----------
+let fb = {}; // modules
+let app, auth, db, ai, user;
+const notes = new Map(); // id -> note
+const processing = new Set();
+
+async function initFirebase(cfg) {
+  const [appM, authM, fsM, aiM] = await Promise.all([
+    import(`${SDK}/firebase-app.js`),
+    import(`${SDK}/firebase-auth.js`),
+    import(`${SDK}/firebase-firestore.js`),
+    import(`${SDK}/firebase-ai.js`),
+  ]);
+  fb = { ...appM, ...authM, ...fsM, ...aiM };
+  app = fb.initializeApp(cfg);
+  auth = fb.initializeAuth(app, { persistence: [fb.indexedDBLocalPersistence, fb.browserLocalPersistence] });
+  try {
+    db = fb.initializeFirestore(app, { ignoreUndefinedProperties: true, localCache: fb.persistentLocalCache({ tabManager: fb.persistentSingleTabManager() }) });
+  } catch {
+    db = fb.getFirestore(app);
+  }
+  ai = fb.getAI(app, { backend: new fb.GoogleAIBackend() });
+}
+
+function loginScreen() {
+  show('login');
+  const err = $('#login-error');
+  const go = async (create) => {
+    err.textContent = '';
+    const email = $('#login-email').value.trim(), pw = $('#login-password').value;
+    if (!email || pw.length < 6) { err.textContent = 'E-mail et mot de passe (6 caractères min.) requis.'; return; }
+    try {
+      if (create) await fb.createUserWithEmailAndPassword(auth, email, pw);
+      else await fb.signInWithEmailAndPassword(auth, email, pw);
+    } catch (e) {
+      const c = e.code || '';
+      err.textContent =
+        c.includes('invalid-credential') || c.includes('wrong-password') ? 'E-mail ou mot de passe incorrect.' :
+        c.includes('email-already-in-use') ? 'Ce compte existe déjà : connecte-toi.' :
+        c.includes('operation-not-allowed') ? 'Active « E-mail/Mot de passe » dans Firebase → Authentication.' :
+        c.includes('network') ? 'Pas de connexion internet.' : (e.message || String(e));
+    }
+  };
+  $('#login-form').onsubmit = (e) => { e.preventDefault(); go(false); };
+  $('#login-create').onclick = () => go(true);
+}
+
+const notesCol = () => fb.collection(db, 'users', user.uid, 'notes');
+const noteRef = (id) => fb.doc(db, 'users', user.uid, 'notes', id);
+
+function saveNote(id, patch) {
+  const cur = notes.get(id) || { id };
+  const next = { ...cur, ...patch, updatedAt: Date.now() };
+  notes.set(id, next);
+  const { id: _omit, ...data } = next;
+  fb.setDoc(noteRef(id), data).catch((e) => {
+    console.error(e);
+    toast('Erreur de sauvegarde en ligne : ' + (e.code || e.message));
+  });
+  render();
+  return next;
+}
+
+let unsub;
+function subscribeNotes() {
+  unsub?.();
+  unsub = fb.onSnapshot(notesCol(), (snap) => {
+    notes.clear();
+    snap.forEach((d) => notes.set(d.id, { id: d.id, ...d.data() }));
+    render();
+    resumePending();
+  }, (e) => {
+    console.error(e);
+    toast(e.code === 'permission-denied'
+      ? 'Accès refusé par Firestore : vérifie les règles de sécurité.'
+      : 'Erreur Firestore : ' + (e.code || e.message), 6000);
+  });
+}
+
+// ---------- IA (Gemini via Firebase AI Logic) ----------
+function buildSchema() {
+  const S = fb.Schema;
+  return S.object({
+    properties: {
+      transcript: S.string({ description: 'Transcription propre du NOUVEL enregistrement audio' }),
+      spokenTitle: S.string({ description: "Titre énoncé explicitement à l'oral, sinon chaîne vide" }),
+      title: S.string({ description: "Titre court (2 à 6 mots) synthétisant l'idée principale de toute la note" }),
+      theme: S.enumString({ enum: THEMES }),
+      summaryShort: S.string({ description: '2 à 4 phrases maximum' }),
+      ideePrincipale: S.string(),
+      pointsCles: S.array({ items: S.string() }),
+      prochainesEtapes: S.array({ items: S.string() }),
+      questionsOuvertes: S.array({ items: S.string() }),
+    },
+    optionalProperties: ['transcript', 'spokenTitle'],
+  });
+}
+
+const PROMPT_BASE = `Tu aides une personne à capturer ses idées. Elle parle en français, en flux continu, souvent sans que l'idée soit déjà claire dans sa tête.
+
+Synthèse (sur l'ENSEMBLE de la note, tous enregistrements confondus) :
+- title : un titre court (2 à 6 mots) qui résume l'idée principale.
+- theme : "Artistique" (projet créatif, design, art, musique, objet…), "Pratique" (vie de tous les jours, organisation, maison, santé, achats…), "Web app" (application, site, logiciel, outil numérique), sinon "Autre".
+- summaryShort : 2 à 4 phrases, claires et directes, qui disent l'idée et pourquoi elle compte.
+- ideePrincipale : l'idée formulée clairement en 1 à 3 phrases.
+- pointsCles : les éléments importants évoqués (détails, contraintes, inspirations, chiffres).
+- prochainesEtapes : actions concrètes qui découlent de la note (vide s'il n'y en a pas).
+- questionsOuvertes : ce qui reste flou ou à décider (vide s'il n'y en a pas).
+Reste fidèle à ce qui a été dit : n'invente pas de faits. Écris en français, simplement, sans jargon.`;
+
+const PROMPT_AUDIO = `
+Transcription (UNIQUEMENT pour le fichier audio joint) :
+- transcript : transcris intégralement et fidèlement ce qui est dit, en français correct et ponctué, découpé en paragraphes.
+- Supprime les hésitations et mots de remplissage (euh, heu, hum, bah, ben, bon ben…), les faux départs et les répétitions involontaires. Ne résume pas et ne reformule pas le fond.
+- Si un mot est incertain ou mal entendu, écris ta meilleure hypothèse suivie de [?].
+- Si rien d'intelligible n'est dit, renvoie une chaîne vide.
+- spokenTitle : si la personne annonce explicitement un titre ou un nom pour l'idée, à n'importe quel moment (ex. « titre : lampe design africaine », « je l'appelle… », « nom de l'idée… »), renvoie ce titre tel quel (avec une majuscule). Sinon renvoie une chaîne vide.`;
+
+async function callModel(parts) {
+  const custom = localStorage.getItem('model');
+  const remembered = localStorage.getItem('workingModel');
+  const list = [...new Set([custom, remembered, ...MODEL_CANDIDATES].filter(Boolean))];
+  let lastErr;
+  for (const name of list) {
+    try {
+      const model = fb.getGenerativeModel(ai, {
+        model: name,
+        generationConfig: { responseMimeType: 'application/json', responseSchema: buildSchema(), temperature: 0.3 },
+      });
+      const res = await model.generateContent(parts);
+      const text = res.response.text();
+      const data = JSON.parse(text);
+      localStorage.setItem('workingModel', name);
+      return data;
+    } catch (e) {
+      lastErr = e;
+      const msg = String(e?.message || e);
+      console.warn('Modèle', name, 'échec :', msg);
+      if (!navigator.onLine) break; // inutile d'essayer les autres
+      if (/API has not been used|disabled|SERVICE_DISABLED|firebasevertexai|firebaseml/i.test(msg)) break;
+    }
+  }
+  throw lastErr;
+}
+
+function blobToBase64(blob) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result).split(',')[1]);
+    r.onerror = () => rej(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
+function previousTranscripts(note, uptoIndex) {
+  return (note.segments || []).slice(0, uptoIndex)
+    .filter((s) => s.transcript)
+    .map((s, i) => `--- Enregistrement ${i + 1} (${dateLabel(s.startedAt)}) ---\n${s.transcript}`)
+    .join('\n\n');
+}
+
+function applySummary(note, r) {
+  const patch = {
+    summaryShort: r.summaryShort || '',
+    detailed: {
+      ideePrincipale: r.ideePrincipale || '',
+      pointsCles: r.pointsCles || [],
+      prochainesEtapes: r.prochainesEtapes || [],
+      questionsOuvertes: r.questionsOuvertes || [],
+    },
+  };
+  const spoken = (r.spokenTitle || '').trim();
+  if (note.titleSource !== 'user') {
+    if (spoken) { patch.title = spoken; patch.titleSource = 'spoken'; }
+    else if (note.titleSource !== 'spoken' && r.title) { patch.title = r.title; patch.titleSource = 'ai'; }
+  }
+  if (note.themeSource !== 'user' && THEMES.includes(r.theme)) patch.theme = r.theme;
+  return patch;
+}
+
+async function processNote(id) {
+  if (processing.has(id)) return;
+  processing.add(id);
+  try {
+    let note = notes.get(id);
+    if (!note) return;
+    for (let i = 0; i < note.segments.length; i++) {
+      note = notes.get(id);
+      const seg = note.segments[i];
+      if (seg.transcript != null) continue;
+      const rec = await idb.get('audio', seg.id);
+      if (!rec) {
+        saveNote(id, { status: 'error', error: "L'audio de cet enregistrement n'est pas sur cet appareil." });
+        return;
+      }
+      if (rec.blob.size > 19e6) {
+        saveNote(id, { status: 'error', error: 'Enregistrement trop long pour être analysé en une fois (plus de ~50 min).' });
+        return;
+      }
+      saveNote(id, { status: 'processing', error: null });
+      const prev = previousTranscripts(note, i);
+      const parts = [
+        { text: PROMPT_BASE + PROMPT_AUDIO + (prev ? `\n\nEnregistrements précédents de cette même note (déjà transcrits) :\n${prev}` : '') },
+        { inlineData: { mimeType: rec.mime, data: await blobToBase64(rec.blob) } },
+      ];
+      const r = await callModel(parts);
+      note = notes.get(id);
+      const segments = note.segments.map((s, j) => j === i ? { ...s, transcript: cleanFillers(r.transcript || '') } : s);
+      saveNote(id, { ...applySummary(note, r), segments });
+    }
+    saveNote(id, { status: 'ready', error: null });
+  } catch (e) {
+    console.error(e);
+    saveNote(id, { status: 'error', error: aiErrorText(e) });
+  } finally {
+    processing.delete(id);
+  }
+}
+
+async function regenerate(id) {
+  const note = notes.get(id);
+  const all = previousTranscripts(note, note.segments.length);
+  if (!all) { toast('Pas encore de transcription.'); return; }
+  saveNote(id, { status: 'processing', error: null });
+  try {
+    const r = await callModel([{ text: `${PROMPT_BASE}\n\nVoici la transcription de la note :\n${all}` }]);
+    saveNote(id, { ...applySummary(notes.get(id), { ...r, spokenTitle: '' }), status: 'ready' });
+  } catch (e) {
+    saveNote(id, { status: 'error', error: aiErrorText(e) });
+  }
+}
+
+function aiErrorText(e) {
+  const m = String(e?.message || e);
+  if (!navigator.onLine) return 'Hors ligne : la synthèse se fera dès le retour du réseau.';
+  if (/quota|429|RESOURCE_EXHAUSTED/i.test(m)) return 'Quota gratuit de Gemini atteint pour le moment. Réessaie plus tard.';
+  if (/API has not been used|SERVICE_DISABLED|firebasevertexai|firebaseml|api-not-enabled/i.test(m)) return 'Firebase AI Logic n’est pas activé sur ton projet (console Firebase → AI Logic → Commencer).';
+  return 'La synthèse a échoué : ' + m.slice(0, 160);
+}
+
+async function resumePending() {
+  if (!navigator.onLine) return;
+  for (const n of [...notes.values()]) {
+    const pending = (n.segments || []).filter((s) => s.transcript == null);
+    if (!pending.length || n.status === 'error' || processing.has(n.id)) continue;
+    // ne traite que si l'audio est sur CET appareil (sinon c'est l'autre appareil qui s'en charge)
+    const local = await Promise.all(pending.map((s) => idb.get('audio', s.id).catch(() => null)));
+    if (local.every(Boolean)) processNote(n.id);
+  }
+}
+window.addEventListener('online', () => {
+  for (const n of notes.values()) if (n.status === 'error' && /Hors ligne/.test(n.error || '')) saveNote(n.id, { status: 'processing' });
+  resumePending();
+});
+
+// ---------- enregistrement ----------
+const rec = { mr: null, stream: null, chunks: [], startedAt: 0, target: null, draftId: null, timer: null, ctx: null, wake: null, cancelled: false };
+
+function pickMime() {
+  const c = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+  return c.find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || '';
+}
+
+async function startRecording(targetId = null) {
+  if (!window.MediaRecorder) { toast("L'enregistrement audio n'est pas pris en charge ici."); return; }
+  try {
+    rec.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch {
+    toast('Micro refusé. Autorise le micro dans Réglages → Safari → Micro.', 5000);
+    return;
+  }
+  const mime = pickMime();
+  rec.mr = new MediaRecorder(rec.stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: 48000 });
+  rec.chunks = []; rec.cancelled = false;
+  rec.target = targetId;
+  rec.startedAt = Date.now();
+  rec.draftId = 'seg_' + uid();
+  const draftMeta = { startedAt: rec.startedAt, target: targetId, openedAt };
+  rec.mr.ondataavailable = (e) => {
+    if (!e.data?.size) return;
+    rec.chunks.push(e.data);
+    // sauvegarde progressive : rien n'est perdu si l'app se ferme
+    idb.put('drafts', rec.draftId, { ...draftMeta, mime: rec.mr.mimeType || mime, blob: new Blob(rec.chunks, { type: rec.mr.mimeType || mime }) }).catch(() => {});
+  };
+  rec.mr.onstop = onRecordingStopped;
+  rec.mr.start(5000);
+
+  // UI
+  show('recorder');
+  $('#rec-target').textContent = targetId ? `Complément de « ${notes.get(targetId)?.title || 'la note'} »` : 'Nouvelle idée';
+  $('#rec-started').textContent = `Début : ${fmtTime.format(rec.startedAt)}`;
+  $('#rec-timer').textContent = '0:00';
+  $('#rec-timer').classList.add('rec-pulse');
+  rec.timer = setInterval(() => ($('#rec-timer').textContent = dur((Date.now() - rec.startedAt) / 1000)), 500);
+  try { rec.wake = await navigator.wakeLock?.request('screen'); } catch {}
+  meter();
+}
+
+function meter() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    rec.ctx = new AC();
+    const src = rec.ctx.createMediaStreamSource(rec.stream);
+    const an = rec.ctx.createAnalyser();
+    an.fftSize = 512;
+    src.connect(an);
+    const buf = new Uint8Array(an.fftSize);
+    const tick = () => {
+      if (!rec.mr || rec.mr.state === 'inactive') return;
+      an.getByteTimeDomainData(buf);
+      let peak = 0;
+      for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+      $('#rec-level').style.width = Math.min(100, (peak / 128) * 160) + '%';
+      requestAnimationFrame(tick);
+    };
+    tick();
+  } catch {}
+}
+
+function stopRecording(cancel = false) {
+  if (!rec.mr || rec.mr.state === 'inactive') return;
+  rec.cancelled = cancel;
+  rec.mr.stop();
+}
+
+async function onRecordingStopped() {
+  clearInterval(rec.timer);
+  $('#rec-timer').classList.remove('rec-pulse');
+  rec.stream?.getTracks().forEach((t) => t.stop());
+  rec.ctx?.close().catch(() => {});
+  rec.wake?.release?.().catch(() => {});
+  const mime = (rec.mr.mimeType || rec.chunks[0]?.type || 'audio/mp4');
+  const blob = new Blob(rec.chunks, { type: mime });
+  const draftId = rec.draftId, startedAt = rec.startedAt, target = rec.target;
+  rec.mr = null;
+  if (rec.cancelled) {
+    await idb.del('drafts', draftId).catch(() => {});
+    show(target ? 'detail' : 'home');
+    return;
+  }
+  const durationSec = Math.round((Date.now() - startedAt) / 1000);
+  if (durationSec < 2 || blob.size < 1000) {
+    await idb.del('drafts', draftId).catch(() => {});
+    toast('Enregistrement trop court.');
+    show(target ? 'detail' : 'home');
+    return;
+  }
+  const id = await commitSegment({ segId: draftId, blob, mime, startedAt, durationSec, target, openedAtMs: openedAt });
+  openDetail(id);
+}
+
+async function commitSegment({ segId, blob, mime, startedAt, durationSec, target, openedAtMs }) {
+  const cleanMime = mime.split(';')[0];
+  await idb.put('audio', segId, { blob, mime: cleanMime });
+  await idb.del('drafts', segId).catch(() => {});
+  const seg = { id: segId, startedAt, durationSec, transcript: null, hasAudio: true };
+  let id = target;
+  if (target && notes.has(target)) {
+    const n = notes.get(target);
+    saveNote(target, { segments: [...(n.segments || []), seg], status: 'processing', error: null });
+  } else {
+    id = fb.doc(notesCol()).id;
+    saveNote(id, {
+      title: `Idée du ${fmtShort.format(startedAt)} à ${fmtTime.format(startedAt)}`,
+      titleSource: 'none', theme: 'Autre', themeSource: 'none',
+      createdAt: startedAt, openedAt: openedAtMs || startedAt,
+      segments: [seg], status: 'processing', summaryShort: '', detailed: null, error: null,
+    });
+  }
+  processNote(id);
+  return id;
+}
+
+async function checkDrafts() {
+  const keys = await idb.keys('drafts').catch(() => []);
+  const box = $('#recover');
+  if (!keys.length) { box.hidden = true; return; }
+  box.hidden = false;
+  box.innerHTML = `<span>${keys.length > 1 ? keys.length + ' enregistrements interrompus retrouvés.' : 'Un enregistrement interrompu a été retrouvé.'}</span><button class="btn primary small">Récupérer</button>`;
+  box.querySelector('button').onclick = async () => {
+    box.hidden = true;
+    for (const k of keys) {
+      const d = await idb.get('drafts', k);
+      if (!d?.blob) { await idb.del('drafts', k); continue; }
+      await commitSegment({ segId: k, blob: d.blob, mime: d.mime || d.blob.type || 'audio/mp4', startedAt: d.startedAt, durationSec: 0, target: d.target, openedAtMs: d.openedAt });
+    }
+    toast('Récupéré : la synthèse est en cours.');
+  };
+}
+
+// ---------- rendu accueil ----------
+let sortMode = localStorage.getItem('sort') || 'alpha';
+let current = null; // id de la note ouverte
+let mode = 'short';
+
+function noteText(n) {
+  const d = n.detailed || {};
+  return norm([n.title, n.summaryShort, d.ideePrincipale, ...(d.pointsCles || []), ...(d.prochainesEtapes || []), ...(d.questionsOuvertes || []),
+    ...(n.segments || []).map((s) => s.transcript)].join(' '));
+}
+
+function render() {
+  if (!user) return;
+  renderList();
+  if (current && !$('#detail').hidden) renderDetail();
+}
+
+function renderList() {
+  const q = norm($('#search').value.trim());
+  let arr = [...notes.values()];
+  if (q) arr = arr.filter((n) => q.split(/\s+/).every((w) => noteText(n).includes(w)));
+  const alpha = (a, b) => (a.title || '').localeCompare(b.title || '', 'fr', { sensitivity: 'base' });
+  const recent = (a, b) => lastActivity(b) - lastActivity(a);
+  if (sortMode === 'alpha') arr.sort(alpha);
+  else if (sortMode === 'date') arr.sort(recent);
+  else arr.sort((a, b) => THEMES.indexOf(a.theme) - THEMES.indexOf(b.theme) || alpha(a, b));
+
+  const ul = $('#list');
+  let html = '', lastGroup = null;
+  for (const n of arr) {
+    if (sortMode === 'theme' && n.theme !== lastGroup) {
+      lastGroup = n.theme;
+      html += `<li class="group">${esc(n.theme || 'Autre')}</li>`;
+    }
+    const busy = n.status === 'processing';
+    const sub = busy ? '<span class="spinner"></span>Synthèse en cours…'
+      : n.status === 'error' ? '⚠︎ ' + esc(n.error || 'Erreur')
+      : esc(n.summaryShort || '');
+    html += `<li class="note th-${slug(n.theme)}" data-id="${esc(n.id)}">
+      <div class="row"><span class="t">${esc(n.title)}</span><span class="d">${listDate(n.createdAt)}</span></div>
+      <div class="s">${sub}</div></li>`;
+  }
+  ul.innerHTML = html;
+  $('#empty').hidden = notes.size > 0;
+  if (q && !arr.length) ul.innerHTML = '<li class="muted center-text">Aucun résultat.</li>';
+}
+
+const lastActivity = (n) => Math.max(n.createdAt || 0, ...(n.segments || []).map((s) => s.startedAt || 0));
+
+// ---------- rendu dossier ----------
+function openDetail(id) {
+  current = id;
+  mode = localStorage.getItem('summaryMode') || 'short';
+  $('#d-transcripts').open = false;
+  show('detail');
+  renderDetail();
+  $('.detail-body').scrollTop = 0;
+}
+
+const audioUrls = new Map();
+async function renderDetail() {
+  const n = notes.get(current);
+  if (!n) { show('home'); return; }
+  const titleEl = $('#d-title');
+  if (document.activeElement !== titleEl) { titleEl.value = n.title || ''; autoGrow(titleEl); }
+  const segs = n.segments || [];
+  $('#d-date').textContent = dateLabel(n.createdAt) + (segs.length > 1 ? ` · ${segs.length} enregistrements` : '');
+  const th = $('#d-theme');
+  th.value = n.theme || 'Autre';
+  th.className = 'chip-select th-' + slug(th.value);
+  for (const b of document.querySelectorAll('.seg button')) b.classList.toggle('on', b.dataset.mode === mode);
+
+  const st = $('#d-status');
+  if (n.status === 'processing') {
+    st.hidden = false; st.className = 'banner';
+    st.innerHTML = '<span><span class="spinner"></span>Transcription et synthèse en cours…</span>';
+  } else if (n.status === 'error') {
+    st.hidden = false; st.className = 'banner err';
+    st.innerHTML = `<span>${esc(n.error)}</span><button class="btn primary small" id="d-retry">Réessayer</button>`;
+    $('#d-retry').onclick = () => { saveNote(current, { status: 'processing', error: null }); processNote(current); };
+  } else st.hidden = true;
+
+  $('#d-summary').innerHTML = summaryHtml(n);
+  $('#d-summary').hidden = !$('#d-summary').innerHTML;
+
+  // segments (re-rendus seulement s'ils changent, pour ne pas couper la lecture audio)
+  const box = $('#d-segments');
+  const sig = current + JSON.stringify(segs.map((s) => [s.id, s.transcript, s.hasAudio]));
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  const parts = [];
+  for (const s of segs) {
+    const txt = s.transcript == null ? '<span class="muted">En attente…</span>'
+      : s.transcript ? esc(s.transcript).replace(/\[\?\]/g, '<span class="unsure">[?]</span>')
+      : '<span class="muted">Rien d’intelligible.</span>';
+    parts.push(`<div class="segment" data-seg="${esc(s.id)}">
+      <div class="h"><span>${dateLabel(s.startedAt)}${s.durationSec ? ' · ' + dur(s.durationSec) : ''}</span>
+      <span class="audio-actions"></span></div>
+      <div class="audio-slot"></div>
+      <div class="txt">${txt}</div></div>`);
+  }
+  box.innerHTML = parts.join('');
+  for (const s of segs) {
+    const el = box.querySelector(`[data-seg="${CSS.escape(s.id)}"]`);
+    const r = await idb.get('audio', s.id).catch(() => null);
+    if (!el.isConnected) return;
+    const actions = el.querySelector('.audio-actions');
+    if (r) {
+      if (!audioUrls.has(s.id)) audioUrls.set(s.id, URL.createObjectURL(r.blob));
+      el.querySelector('.audio-slot').innerHTML = `<audio controls preload="none" src="${audioUrls.get(s.id)}"></audio>`;
+      actions.innerHTML = '<button class="linkbtn">Supprimer l’audio</button>';
+      actions.querySelector('button').onclick = () => deleteAudio(current, s.id);
+    } else {
+      actions.textContent = s.hasAudio ? 'audio sur un autre appareil' : 'audio supprimé';
+    }
+  }
+}
+
+function summaryHtml(n) {
+  const d = n.detailed;
+  if (mode === 'short' || !d) return n.summaryShort ? n.summaryShort.split(/\n+/).map((p) => `<p>${esc(p)}</p>`).join('') : '';
+  const list = (items) => `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`;
+  let h = '';
+  if (d.ideePrincipale) h += `<h3>Idée principale</h3><p>${esc(d.ideePrincipale)}</p>`;
+  if (d.pointsCles?.length) h += `<h3>Points clés</h3>${list(d.pointsCles)}`;
+  if (d.prochainesEtapes?.length) h += `<h3>Prochaines étapes</h3>${list(d.prochainesEtapes)}`;
+  if (d.questionsOuvertes?.length) h += `<h3>Questions ouvertes</h3>${list(d.questionsOuvertes)}`;
+  return h;
+}
+
+async function deleteAudio(id, segId) {
+  if (!confirm('Supprimer cet audio ? La transcription est conservée.')) return;
+  await idb.del('audio', segId);
+  if (audioUrls.has(segId)) { URL.revokeObjectURL(audioUrls.get(segId)); audioUrls.delete(segId); }
+  const n = notes.get(id);
+  saveNote(id, { segments: n.segments.map((s) => s.id === segId ? { ...s, hasAudio: false } : s) });
+}
+
+function autoGrow(el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
+
+// ---------- événements ----------
+function bindUi() {
+  $('#opened-at').textContent = `Ouverte ${new Date(openedAt).toDateString() === new Date().toDateString() ? "aujourd'hui" : fmtShort.format(openedAt)} à ${fmtTime.format(openedAt)}`;
+  $('#sort').value = sortMode;
+  $('#sort').onchange = (e) => { sortMode = e.target.value; localStorage.setItem('sort', sortMode); renderList(); };
+  $('#search').oninput = renderList;
+  $('#list').onclick = (e) => { const li = e.target.closest('.note'); if (li) openDetail(li.dataset.id); };
+  $('#record').onclick = () => startRecording(null);
+  $('#stop').onclick = () => stopRecording(false);
+  $('#rec-cancel').onclick = () => { if (confirm('Annuler cet enregistrement ?')) stopRecording(true); };
+  $('#back').onclick = () => { current = null; show('home'); renderList(); };
+  $('#d-append').onclick = () => startRecording(current);
+  $('#d-regen').onclick = () => regenerate(current);
+  $('#d-delete').onclick = async () => {
+    const n = notes.get(current);
+    if (!n || !confirm(`Supprimer « ${n.title} » et ses audios ?`)) return;
+    for (const s of n.segments || []) await idb.del('audio', s.id).catch(() => {});
+    notes.delete(current);
+    fb.deleteDoc(noteRef(current)).catch((e) => toast('Erreur : ' + e.code));
+    current = null; show('home'); renderList();
+  };
+  for (const b of document.querySelectorAll('.seg button')) {
+    b.onclick = () => { mode = b.dataset.mode; localStorage.setItem('summaryMode', mode); renderDetail(); };
+  }
+  const t = $('#d-title');
+  t.oninput = () => autoGrow(t);
+  t.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); t.blur(); } };
+  t.onblur = () => {
+    const v = t.value.trim(), n = notes.get(current);
+    if (n && v && v !== n.title) saveNote(current, { title: v, titleSource: 'user' });
+  };
+  $('#d-theme').onchange = (e) => saveNote(current, { theme: e.target.value, themeSource: 'user' });
+
+  $('#open-settings').onclick = openSettings;
+  $('#settings-back').onclick = () => {
+    const v = $('#s-model').value.trim();
+    if (v) localStorage.setItem('model', v); else localStorage.removeItem('model');
+    show('home');
+  };
+  $('#s-logout').onclick = async () => { if (confirm('Se déconnecter ?')) { unsub?.(); await fb.signOut(auth); } };
+  $('#s-delete-audio').onclick = async () => {
+    if (!confirm('Supprimer tous les audios de cet appareil ? Les transcriptions restent.')) return;
+    await idb.clear('audio');
+    for (const n of notes.values()) if ((n.segments || []).some((s) => s.hasAudio)) saveNote(n.id, { segments: n.segments.map((s) => ({ ...s, hasAudio: false })) });
+    toast('Audios supprimés.');
+    openSettings();
+  };
+  $('#s-reset-config').onclick = () => {
+    if (!confirm('Oublier la configuration Firebase actuelle ?')) return;
+    localStorage.removeItem('firebaseConfig'); location.reload();
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && rec.mr && rec.mr.state === 'recording' && rec.wake?.released) {
+      navigator.wakeLock?.request('screen').then((w) => (rec.wake = w)).catch(() => {});
+    }
+  });
+}
+
+async function openSettings() {
+  show('settings');
+  $('#s-model').value = localStorage.getItem('model') || '';
+  $('#s-model').placeholder = localStorage.getItem('workingModel') || 'automatique';
+  $('#s-account').textContent = user ? `Connecté : ${user.email}` : '';
+  $('#s-version').textContent = VERSION;
+  try {
+    const est = await navigator.storage?.estimate?.();
+    const persisted = await navigator.storage?.persisted?.();
+    if (est) $('#s-storage').textContent = `Stockage local utilisé : ${(est.usage / 1e6).toFixed(1)} Mo${persisted ? ' (protégé)' : ''}`;
+  } catch {}
+}
+
+// ---------- démarrage ----------
+async function main() {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.storage?.persist?.().catch(() => {});
+  bindUi();
+  const cfg = loadConfig();
+  if (!cfg) { setupScreen(); return; }
+  try {
+    await initFirebase(cfg);
+  } catch (e) {
+    console.error(e);
+    document.body.innerHTML = `<p style="padding:40px;text-align:center">Impossible de charger Firebase.<br><small>${esc(e.message)}</small></p>`;
+    return;
+  }
+  fb.onAuthStateChanged(auth, (u) => {
+    user = u;
+    if (!u) { notes.clear(); loginScreen(); return; }
+    if ($('#recorder').hidden) show('home');
+    subscribeNotes();
+    checkDrafts();
+  });
+}
+
+main();

@@ -1,0 +1,24 @@
+# Idées — notes vocales synthétisées
+
+PWA personnelle : un gros bouton pour parler, l'IA (Gemini, gratuit) transcrit, nettoie les « euh », trouve un titre, un thème et fait un compte-rendu court ou détaillé.
+
+## Mise en route (une seule fois, ~10 min, sur ordinateur c'est plus simple)
+
+Dans la [console Firebase](https://console.firebase.google.com) :
+
+1. **Projet** : crée un projet (ou prends un existant). Google Analytics inutile.
+2. **App Web** : Paramètres du projet (roue dentée) → « Tes applications » → icône `</>` → nom « Idées » → copie le bloc `const firebaseConfig = { … }`.
+3. **Authentication** → Commencer → Méthode de connexion → **Adresse e-mail/Mot de passe** → Activer.
+4. **Firestore Database** → Créer une base → mode production → région `europe-west`. Onglet **Règles** → colle le contenu de `firestore.rules` → Publier.
+5. **AI Logic** → Commencer → choisis **Gemini Developer API** (gratuit, sans carte bancaire).
+6. Ouvre l'app, colle le bloc `firebaseConfig` à l'écran « Configuration », puis **Créer mon compte**.
+7. Sur iPhone : Safari → Partager → **Sur l'écran d'accueil**. Connecte-toi une fois dans l'app installée.
+
+## Bon à savoir
+
+- Les notes (titres, synthèses, transcriptions) sont dans Firestore : elles survivent à un effacement de Safari et sont visibles depuis un ordi.
+- L'audio reste uniquement sur l'iPhone (IndexedDB). Il peut être supprimé note par note, ou tout d'un coup dans Réglages.
+- Chaque enregistrement est sauvegardé toutes les 5 s pendant qu'on parle : si l'app se ferme, il est proposé à la récupération.
+- Garde l'écran allumé pendant l'enregistrement (l'app empêche la mise en veille automatique, mais verrouiller l'iPhone coupe le micro).
+- Limite pratique : ~50 min par enregistrement (on peut ensuite « Compléter l'idée »).
+- Version gratuite de Gemini : quotas quotidiens largement suffisants pour un usage perso ; Google peut utiliser les données du niveau gratuit pour améliorer ses modèles.

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#0e0f12">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Idées">
+  <title>Idées</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Configuration Firebase (première fois seulement) -->
+<section id="setup" class="screen center" hidden>
+  <h1>Configuration</h1>
+  <p class="muted">Colle ici le bloc <code>firebaseConfig</code> de ta console Firebase (Paramètres du projet → Tes applications → Web).</p>
+  <textarea id="setup-input" rows="9" placeholder="const firebaseConfig = { apiKey: &quot;…&quot;, … };"></textarea>
+  <button id="setup-save" class="btn primary">Enregistrer</button>
+  <p id="setup-error" class="error"></p>
+</section>
+
+<!-- Connexion -->
+<section id="login" class="screen center" hidden>
+  <h1>Idées</h1>
+  <p class="muted">Connecte-toi une fois : tes notes seront sauvegardées en ligne et retrouvées même si tu effaces Safari.</p>
+  <form id="login-form">
+    <input id="login-email" type="email" autocomplete="username" placeholder="E-mail" required>
+    <input id="login-password" type="password" autocomplete="current-password" placeholder="Mot de passe (6 caractères min.)" required minlength="6">
+    <button type="submit" class="btn primary">Se connecter</button>
+    <button type="button" id="login-create" class="btn ghost">Créer mon compte</button>
+  </form>
+  <p id="login-error" class="error"></p>
+</section>
+
+<!-- Accueil -->
+<section id="home" class="screen" hidden>
+  <header class="top">
+    <div>
+      <h1>Idées</h1>
+      <div id="opened-at" class="muted small"></div>
+    </div>
+    <button id="open-settings" class="icon-btn" aria-label="Réglages">
+      <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+    </button>
+  </header>
+  <div class="toolbar">
+    <input id="search" type="search" placeholder="Rechercher…" autocomplete="off">
+    <select id="sort" aria-label="Trier">
+      <option value="alpha">A → Z</option>
+      <option value="date">Récentes</option>
+      <option value="theme">Thème</option>
+    </select>
+  </div>
+  <div id="recover" class="banner" hidden></div>
+  <ul id="list" class="list"></ul>
+  <p id="empty" class="muted center-text" hidden>Aucune idée pour l'instant.<br>Appuie sur le bouton et parle.</p>
+  <div class="fab-wrap">
+    <button id="record" class="record-btn" aria-label="Enregistrer"><span></span></button>
+  </div>
+</section>
+
+<!-- Enregistrement en cours -->
+<section id="recorder" class="screen center rec" hidden>
+  <div id="rec-target" class="muted small"></div>
+  <div id="rec-started" class="muted"></div>
+  <div id="rec-timer" class="timer">0:00</div>
+  <div class="meter"><div id="rec-level"></div></div>
+  <p class="muted small hint">Dis « Titre : … » pour nommer l'idée.<br>Sinon, je trouverai un titre.</p>
+  <button id="stop" class="record-btn recording" aria-label="Stop"><span></span></button>
+  <button id="rec-cancel" class="btn ghost small">Annuler</button>
+</section>
+
+<!-- Dossier d'une note -->
+<section id="detail" class="screen" hidden>
+  <header class="top">
+    <button id="back" class="icon-btn" aria-label="Retour">
+      <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <div class="seg" role="tablist">
+      <button data-mode="short" class="on">Court</button>
+      <button data-mode="long">Détaillé</button>
+    </div>
+  </header>
+  <div class="detail-body">
+    <textarea id="d-title" class="title-input" rows="1" spellcheck="false"></textarea>
+    <div class="meta">
+      <span id="d-date" class="muted small"></span>
+      <select id="d-theme" class="chip-select">
+        <option>Artistique</option><option>Pratique</option><option>Web app</option><option>Autre</option>
+      </select>
+    </div>
+    <div id="d-status" class="banner" hidden></div>
+    <div id="d-summary" class="summary"></div>
+    <button id="d-append" class="btn primary wide">
+      <span class="dot"></span> Compléter l'idée
+    </button>
+    <details id="d-transcripts">
+      <summary>Transcription complète</summary>
+      <div id="d-segments"></div>
+    </details>
+    <div class="danger-zone">
+      <button id="d-regen" class="btn ghost small">Régénérer la synthèse</button>
+      <button id="d-delete" class="btn ghost small danger">Supprimer la note</button>
+    </div>
+  </div>
+</section>
+
+<!-- Réglages -->
+<section id="settings" class="screen" hidden>
+  <header class="top">
+    <button id="settings-back" class="icon-btn" aria-label="Retour">
+      <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <h2>Réglages</h2>
+    <span></span>
+  </header>
+  <div class="detail-body">
+    <label class="field">Modèle IA (Gemini)
+      <input id="s-model" type="text" spellcheck="false" autocapitalize="off">
+      <span class="muted small">Laisse vide pour le choix automatique.</span>
+    </label>
+    <p id="s-account" class="muted small"></p>
+    <p id="s-storage" class="muted small"></p>
+    <button id="s-delete-audio" class="btn ghost">Supprimer tous les audios de cet appareil</button>
+    <button id="s-logout" class="btn ghost">Se déconnecter</button>
+    <button id="s-reset-config" class="btn ghost danger small">Changer de projet Firebase</button>
+    <p class="muted small">Version <span id="s-version"></span></p>
+  </div>
+</section>
+
+<div id="toast" class="toast" hidden></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

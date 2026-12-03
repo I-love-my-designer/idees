@@ -1,11 +1,12 @@
 // Mes-Mots — notes vocales synthétisées
 import { FIREBASE_CONFIG } from './config.js';
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.1';
 const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
 const THEMES = ['Artistique', 'Pratique', 'Web app', 'Autre'];
 // Essayés dans l'ordre si le modèle n'est pas disponible (le premier qui marche est retenu).
-const MODEL_CANDIDATES = ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+// Testé le 3/12/2026 sur ton projet : seul « flash-lite » répond vite en gratuit ; les autres sont saturés ou hors quota.
+const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.6-flash'];
 
 const $ = (s) => document.querySelector(s);
 const openedAt = Date.now();
@@ -234,9 +235,11 @@ Transcription (UNIQUEMENT pour le fichier audio joint) :
 - Si rien d'intelligible n'est dit, renvoie une chaîne vide.
 - spokenTitle : si la personne annonce explicitement un titre ou un nom pour l'idée, à n'importe quel moment (ex. « titre : lampe design africaine », « je l'appelle… », « nom de l'idée… »), renvoie ce titre tel quel (avec une majuscule). Sinon renvoie une chaîne vide.`;
 
-async function callModel(parts) {
+async function callModel(parts, audioSec = 0) {
   const custom = localStorage.getItem('model');
-  const remembered = localStorage.getItem('workingModel');
+  const remembered = localStorage.getItem('workingModel2');
+  // délai max par modèle : 60 s + 0,5 s par seconde d'audio (plafond 170 s)
+  const timeout = Math.min(170000, 60000 + audioSec * 500);
   const list = [...new Set([custom, remembered, ...MODEL_CANDIDATES].filter(Boolean))];
   let lastErr;
   for (const name of list) {
@@ -245,10 +248,10 @@ async function callModel(parts) {
         model: name,
         generationConfig: { responseMimeType: 'application/json', responseSchema: buildSchema(), temperature: 0.3 },
       });
-      const res = await model.generateContent(parts);
+      const res = await model.generateContent(parts, { timeout });
       const text = res.response.text();
       const data = JSON.parse(text);
-      localStorage.setItem('workingModel', name);
+      localStorage.setItem('workingModel2', name);
       return data;
     } catch (e) {
       lastErr = e;
@@ -322,7 +325,7 @@ async function processNote(id) {
         { text: PROMPT_BASE + PROMPT_AUDIO + (prev ? `\n\nEnregistrements précédents de cette même note (déjà transcrits) :\n${prev}` : '') },
         { inlineData: { mimeType: rec.mime, data: await blobToBase64(rec.blob) } },
       ];
-      const r = await callModel(parts);
+      const r = await callModel(parts, seg.durationSec || rec.blob.size / 6000);
       note = notes.get(id);
       const segments = note.segments.map((s, j) => j === i ? { ...s, transcript: cleanFillers(r.transcript || '') } : s);
       saveNote(id, { ...applySummary(note, r), segments });
@@ -330,9 +333,10 @@ async function processNote(id) {
     saveNote(id, { status: 'ready', error: null });
   } catch (e) {
     console.error(e);
-    saveNote(id, { status: 'error', error: aiErrorText(e) });
+    saveNote(id, { status: 'error', error: aiErrorText(e) + ` (v${VERSION})` });
   } finally {
     processing.delete(id);
+    render();
   }
 }
 
@@ -345,7 +349,7 @@ async function regenerate(id) {
     const r = await callModel([{ text: `${PROMPT_BASE}\n\nVoici la transcription de la note :\n${all}` }]);
     saveNote(id, { ...applySummary(notes.get(id), { ...r, spokenTitle: '' }), status: 'ready' });
   } catch (e) {
-    saveNote(id, { status: 'error', error: aiErrorText(e) });
+    saveNote(id, { status: 'error', error: aiErrorText(e) + ` (v${VERSION})` });
   }
 }
 
@@ -356,6 +360,8 @@ function aiErrorText(e) {
   if (/App Check/i.test(m)) return 'Google bloque l’IA car « App Check » est imposé sur ton projet. Console Firebase → App Check → onglet API → Firebase AI Logic → « Ne plus appliquer ».' + raw;
   if (/quota|\[429 |RESOURCE_EXHAUSTED/i.test(m)) return 'Quota gratuit de Gemini atteint pour le moment. Réessaie plus tard.' + raw;
   if (/API has not been used|SERVICE_DISABLED|api-not-enabled/i.test(m)) return 'Firebase AI Logic n’est pas activé sur ton projet (console Firebase → AI Logic → Commencer).' + raw;
+  if (/Timeout|abort/i.test(m)) return 'Gemini n’a pas répondu à temps (serveurs saturés). Touche Réessayer dans un moment.' + raw;
+  if (/\[50[03] |high demand|overloaded|UNAVAILABLE/i.test(m)) return 'Les serveurs Gemini sont saturés en ce moment. Touche Réessayer dans un moment.' + raw;
   if (/\[404 |not found/i.test(m)) return 'Modèle Gemini introuvable. Indique un autre modèle dans Réglages.' + raw;
   return 'La synthèse a échoué.' + raw;
 }
@@ -585,7 +591,10 @@ async function renderDetail() {
   const st = $('#d-status');
   if (n.status === 'processing') {
     st.hidden = false; st.className = 'banner';
-    st.innerHTML = '<span><span class="spinner"></span>Transcription et synthèse en cours…</span>';
+    const live = processing.has(current);
+    st.innerHTML = `<span><span class="spinner"></span>${live ? 'Transcription et synthèse en cours…' : 'Synthèse interrompue.'}</span>` +
+      (live ? '' : '<button class="btn primary small" id="d-retry">Réessayer</button>');
+    if (!live) $('#d-retry').onclick = () => processNote(current);
   } else if (n.status === 'error') {
     st.hidden = false; st.className = 'banner err';
     st.innerHTML = `<span>${esc(n.error)}</span><button class="btn primary small" id="d-retry">Réessayer</button>`;
@@ -711,7 +720,7 @@ function bindUi() {
 async function openSettings() {
   show('settings');
   $('#s-model').value = localStorage.getItem('model') || '';
-  $('#s-model').placeholder = localStorage.getItem('workingModel') || 'automatique';
+  $('#s-model').placeholder = localStorage.getItem('workingModel2') || 'automatique';
   $('#s-account').textContent = (user ? `Connecté : ${user.email}` : '') + (loadConfig() ? ` · projet ${loadConfig().projectId}` : '');
   $('#s-version').textContent = VERSION;
   try {

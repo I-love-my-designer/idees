@@ -167,3 +167,5 @@ details[open] summary::before { content: "▾ "; }
   background: #2b2f38; padding: 10px 16px; border-radius: 12px; font-size: 14px; max-width: 86%; text-align: center;
   box-shadow: 0 6px 24px rgba(0,0,0,.4); z-index: 10;
 }
+
+.center-version { text-align: center; margin: 4px 0 0; }

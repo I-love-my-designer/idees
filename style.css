@@ -172,3 +172,9 @@ details[open] summary::before { content: "▾ "; }
 
 .actions { display: flex; gap: 6px; }
 .icon-btn.done svg { stroke: var(--ok); }
+
+.toolbar select.grow { flex: 1; }
+.meta.left { justify-content: flex-start; gap: 8px; flex-wrap: wrap; }
+.card { background: var(--card); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.card-h { margin: 0; font-size: 15px; }
+#s-reader-key { font-family: ui-monospace, Menlo, monospace; font-size: 11px; }

@@ -1,7 +1,7 @@
 // Mes-Mots — notes vocales synthétisées
 import { FIREBASE_CONFIG } from './config.js';
 
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
 const THEMES = ['Artistique', 'Pratique', 'Web app', 'Autre'];
 // Essayés dans l'ordre si le modèle n'est pas disponible (le premier qui marche est retenu).
@@ -180,9 +180,48 @@ function saveNote(id, patch) {
   return next;
 }
 
+// ---------- projets ----------
+const NEW_PROJECT = '__new__', ALL = '__all__', NONE = '__none__';
+let projectNames = [];
+let projectFilter = localStorage.getItem('projectFilter') || ALL;
+const metaRef = () => fb.doc(db, 'users', user.uid, 'meta', 'projects');
+let unsubMeta;
+
+function allProjects() {
+  const set = new Set(projectNames);
+  for (const n of notes.values()) if (n.project) set.add(n.project);
+  return [...set].sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }));
+}
+
+async function createProject() {
+  const name = (prompt('Nom du nouveau projet :') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!name) return null;
+  const existing = allProjects().find((p) => norm(p) === norm(name));
+  if (existing) return existing;
+  projectNames = [...projectNames, name];
+  fb.setDoc(metaRef(), { names: projectNames }).catch((e) => toast('Erreur : ' + (e.code || e.message)));
+  return name;
+}
+
+function renderProjectSelects() {
+  const names = allProjects();
+  if (projectFilter !== ALL && projectFilter !== NONE && !names.includes(projectFilter)) projectFilter = ALL;
+  const opt = (v, l, sel) => `<option value="${esc(v)}"${sel ? ' selected' : ''}>${esc(l)}</option>`;
+  $('#project-filter').innerHTML = opt(ALL, '📁 Tous les projets', projectFilter === ALL) +
+    names.map((p) => opt(p, '📁 ' + p, projectFilter === p)).join('') +
+    opt(NONE, 'Sans projet', projectFilter === NONE) + opt(NEW_PROJECT, '＋ Nouveau projet…');
+  const n = current && notes.get(current);
+  if (n) {
+    $('#d-project').innerHTML = opt('', 'Sans projet', !n.project) +
+      names.map((p) => opt(p, '📁 ' + p, n.project === p)).join('') + opt(NEW_PROJECT, '＋ Nouveau projet…');
+  }
+}
+
 let unsub;
 function subscribeNotes() {
   unsub?.();
+  unsubMeta?.();
+  unsubMeta = fb.onSnapshot(metaRef(), (d) => { projectNames = d.data()?.names || []; render(); }, () => {});
   unsub = fb.onSnapshot(notesCol(), (snap) => {
     notes.clear();
     snap.forEach((d) => notes.set(d.id, { id: d.id, ...d.data() }));
@@ -491,6 +530,7 @@ async function commitSegment({ segId, blob, mime, startedAt, durationSec, target
     saveNote(id, {
       title: `Idée du ${fmtShort.format(startedAt)} à ${fmtTime.format(startedAt)}`,
       titleSource: 'none', theme: 'Autre', themeSource: 'none',
+      project: projectFilter !== ALL && projectFilter !== NONE ? projectFilter : null,
       createdAt: startedAt, openedAt: openedAtMs || startedAt,
       segments: [seg], status: 'processing', summaryShort: '', detailed: null, error: null,
     });
@@ -523,7 +563,7 @@ let mode = 'short';
 
 function noteText(n) {
   const d = n.detailed || {};
-  return norm([n.title, n.summaryShort, d.ideePrincipale, ...(d.pointsCles || []), ...(d.prochainesEtapes || []), ...(d.questionsOuvertes || []),
+  return norm([n.title, n.project, n.summaryShort, d.ideePrincipale, ...(d.pointsCles || []), ...(d.prochainesEtapes || []), ...(d.questionsOuvertes || []),
     ...(n.segments || []).map((s) => s.transcript)].join(' '));
 }
 
@@ -535,7 +575,10 @@ function render() {
 
 function renderList() {
   const q = norm($('#search').value.trim());
+  renderProjectSelects();
   let arr = [...notes.values()];
+  if (projectFilter === NONE) arr = arr.filter((n) => !n.project);
+  else if (projectFilter !== ALL) arr = arr.filter((n) => n.project === projectFilter);
   if (q) arr = arr.filter((n) => q.split(/\s+/).every((w) => noteText(n).includes(w)));
   const alpha = (a, b) => (a.title || '').localeCompare(b.title || '', 'fr', { sensitivity: 'base' });
   const recent = (a, b) => lastActivity(b) - lastActivity(a);
@@ -560,6 +603,7 @@ function renderList() {
   }
   ul.innerHTML = html;
   $('#empty').hidden = notes.size > 0;
+  if (!q && notes.size && !arr.length) ul.innerHTML = '<li class="muted center-text">Aucune note dans ce projet.<br>Appuie sur le bouton pour en créer une.</li>';
   if (q && !arr.length) ul.innerHTML = '<li class="muted center-text">Aucun résultat.</li>';
 }
 
@@ -586,6 +630,7 @@ async function renderDetail() {
   const th = $('#d-theme');
   th.value = n.theme || 'Autre';
   th.className = 'chip-select th-' + slug(th.value);
+  renderProjectSelects();
   for (const b of document.querySelectorAll('.seg button')) b.classList.toggle('on', b.dataset.mode === mode);
 
   const st = $('#d-status');
@@ -690,6 +735,19 @@ function bindUi() {
     const v = t.value.trim(), n = notes.get(current);
     if (n && v && v !== n.title) saveNote(current, { title: v, titleSource: 'user' });
   };
+  $('#project-filter').onchange = async (e) => {
+    let v = e.target.value;
+    if (v === NEW_PROJECT) v = (await createProject()) || projectFilter;
+    projectFilter = v; localStorage.setItem('projectFilter', v); renderList();
+  };
+  $('#d-project').onchange = async (e) => {
+    let v = e.target.value;
+    if (v === NEW_PROJECT) { v = await createProject(); if (!v) { renderProjectSelects(); return; } }
+    saveNote(current, { project: v || null });
+  };
+  $('#s-reader-create').onclick = createReader;
+  $('#s-reader-copy').onclick = async () => { if (await copyText($('#s-reader-key').value)) toast('Clé copiée : colle-la dans Claude.'); };
+  $('#s-reader-revoke').onclick = revokeReaders;
   $('#d-theme').onchange = (e) => saveNote(current, { theme: e.target.value, themeSource: 'user' });
 
   $('#open-settings').onclick = openSettings;
@@ -722,6 +780,7 @@ function bindUi() {
 
 async function openSettings() {
   show('settings');
+  showReader();
   $('#s-model').value = localStorage.getItem('model') || '';
   $('#s-model').placeholder = localStorage.getItem('workingModel2') || 'automatique';
   $('#s-account').textContent = (user ? `Connecté : ${user.email}` : '') + (loadConfig() ? ` · projet ${loadConfig().projectId}` : '');
@@ -735,10 +794,65 @@ async function openSettings() {
 
 
 
+
+// ---------- accès lecture seule pour Claude ----------
+const readersCol = () => fb.collection(db, 'users', user.uid, 'readers');
+
+function readerKeyText(k) {
+  return 'CLÉ MES-MOTS (lecture seule) — à coller dans Claude\n' + JSON.stringify(k, null, 2);
+}
+
+async function createReader() {
+  const btn = $('#s-reader-create');
+  btn.disabled = true; btn.textContent = 'Création…';
+  try {
+    const cfg = loadConfig();
+    const rnd = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, n);
+    const email = `claude-lecteur-${rnd(8)}@mes-mots.app`;
+    const password = rnd(28);
+    const app2 = fb.initializeApp(cfg, 'lecteur-' + Date.now());
+    const auth2 = fb.initializeAuth(app2, { persistence: fb.inMemoryPersistence });
+    const cred = await fb.createUserWithEmailAndPassword(auth2, email, password);
+    const readerUid = cred.user.uid;
+    await fb.signOut(auth2).catch(() => {});
+    await fb.setDoc(fb.doc(readersCol(), readerUid), { label: 'Claude', email, createdAt: Date.now() });
+    const key = { apiKey: cfg.apiKey, projectId: cfg.projectId, ownerUid: user.uid, email, password };
+    localStorage.setItem('readerKey', JSON.stringify(key));
+    showReader();
+    toast('Clé créée. Copie-la et colle-la dans Claude.', 4000);
+  } catch (e) {
+    console.error(e);
+    toast('Création impossible : ' + (e.code || e.message), 6000);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Autoriser Claude à lire mes notes';
+  }
+}
+
+function showReader() {
+  let key = null;
+  try { key = JSON.parse(localStorage.getItem('readerKey')); } catch {}
+  if (key && key.ownerUid !== user?.uid) key = null;
+  $('#s-reader-box').hidden = !key;
+  $('#s-reader-revoke').hidden = !key;
+  $('#s-reader-create').textContent = key ? 'Créer une nouvelle clé' : 'Autoriser Claude à lire mes notes';
+  if (key) $('#s-reader-key').value = readerKeyText(key);
+}
+
+async function revokeReaders() {
+  if (!confirm('Retirer l’accès de Claude à tes notes ? Toutes les clés créées deviendront inutilisables.')) return;
+  try {
+    const snap = await fb.getDocs(readersCol());
+    await Promise.all(snap.docs.map((d) => fb.deleteDoc(d.ref)));
+    localStorage.removeItem('readerKey');
+    showReader();
+    toast('Accès retiré.');
+  } catch (e) { toast('Erreur : ' + (e.code || e.message)); }
+}
+
 // ---------- copier / partager le texte d'une note ----------
 function noteMarkdown(n, m = mode, withTranscript = false) {
   const d = n.detailed || {};
-  const lines = [`# ${n.title}`, `${dateLabel(n.createdAt)} · ${n.theme || 'Autre'}`, ''];
+  const lines = [`# ${n.title}`, `${dateLabel(n.createdAt)} · ${n.project ? 'Projet ' + n.project + ' · ' : ''}${n.theme || 'Autre'}`, ''];
   const list = (h, arr) => { if (arr?.length) lines.push(`## ${h}`, ...arr.map((x) => `- ${x}`), ''); };
   if (m === 'long' && n.detailed) {
     if (d.ideePrincipale) lines.push('## Idée principale', d.ideePrincipale, '');

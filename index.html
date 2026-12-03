@@ -55,6 +55,9 @@
     </button>
   </header>
   <div class="toolbar">
+    <select id="project-filter" class="grow" aria-label="Projet"></select>
+  </div>
+  <div class="toolbar">
     <input id="search" type="search" placeholder="Rechercher…" autocomplete="off">
     <select id="sort" aria-label="Trier">
       <option value="alpha">A → Z</option>
@@ -104,6 +107,9 @@
     <textarea id="d-title" class="title-input" rows="1" spellcheck="false"></textarea>
     <div class="meta">
       <span id="d-date" class="muted small"></span>
+    </div>
+    <div class="meta left">
+      <select id="d-project" class="chip-select" aria-label="Projet"></select>
       <select id="d-theme" class="chip-select">
         <option>Artistique</option><option>Pratique</option><option>Web app</option><option>Autre</option>
       </select>
@@ -140,6 +146,16 @@
       <span class="muted small">Laisse vide pour le choix automatique.</span>
     </label>
     <p id="s-account" class="muted small"></p>
+    <div class="card">
+      <h3 class="card-h">Accès de Claude (lecture seule)</h3>
+      <p class="muted small">Crée une clé que tu colles une fois dans Claude. Il pourra lire tes notes (titres, synthèses, transcriptions), sans pouvoir les modifier. Les audios restent sur l'iPhone.</p>
+      <button id="s-reader-create" class="btn primary">Autoriser Claude à lire mes notes</button>
+      <div id="s-reader-box" hidden>
+        <textarea id="s-reader-key" rows="6" readonly></textarea>
+        <button id="s-reader-copy" class="btn primary wide">Copier la clé</button>
+      </div>
+      <button id="s-reader-revoke" class="btn ghost small danger" hidden>Retirer l'accès de Claude</button>
+    </div>
     <p id="s-storage" class="muted small"></p>
     <button class="btn primary export-link">Exporter les audios</button>
     <button id="s-export-notes" class="btn ghost">Partager toutes les notes (fichier texte)</button>

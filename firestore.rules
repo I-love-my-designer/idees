@@ -1,9 +1,13 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Chaque utilisateur ne voit que ses propres notes.
     match /users/{userId}/{document=**} {
+      // Toi : lecture et écriture de tes propres notes.
       allow read, write: if request.auth != null && request.auth.uid == userId;
+      // Claude : lecture seule, uniquement si tu l'as autorisé depuis l'app
+      // (Réglages → Accès de Claude). « Retirer l'accès » le coupe aussitôt.
+      allow read: if request.auth != null
+        && exists(/databases/$(database)/documents/users/$(userId)/readers/$(request.auth.uid));
     }
   }
 }

@@ -22,3 +22,11 @@ Dans la [console Firebase](https://console.firebase.google.com) :
 - Garde l'écran allumé pendant l'enregistrement (l'app empêche la mise en veille automatique, mais verrouiller l'iPhone coupe le micro).
 - Limite pratique : ~50 min par enregistrement (on peut ensuite « Compléter l'idée »).
 - Version gratuite de Gemini : quotas quotidiens largement suffisants pour un usage perso ; Google peut utiliser les données du niveau gratuit pour améliorer ses modèles.
+
+## Projets
+Menu « 📁 » en haut de l'accueil : filtre par projet ou crée-en un. Une note enregistrée pendant qu'un projet est sélectionné y est rangée ; dans une note, le menu 📁 permet de la déplacer.
+
+## Accès de Claude (lecture seule, gratuit)
+1. Firestore → Règles : colle le contenu de `firestore.rules` → Publier.
+2. App → Réglages → « Autoriser Claude à lire mes notes » → Copier la clé → colle-la dans Claude.
+3. Pour couper : Réglages → « Retirer l'accès de Claude ».

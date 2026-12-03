@@ -1,7 +1,7 @@
 // Mes-Mots — notes vocales synthétisées
 import { FIREBASE_CONFIG } from './config.js';
 
-const VERSION = '1.6.1';
+const VERSION = '1.7.0';
 const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
 const THEMES = ['Artistique', 'Pratique', 'Web app', 'Autre'];
 // Essayés dans l'ordre si le modèle n'est pas disponible (le premier qui marche est retenu).
@@ -693,6 +693,9 @@ function bindUi() {
   $('#d-theme').onchange = (e) => saveNote(current, { theme: e.target.value, themeSource: 'user' });
 
   $('#open-settings').onclick = openSettings;
+  $('#d-copy').onclick = copyCurrent;
+  $('#d-share').onclick = shareCurrent;
+  $('#s-export-notes').onclick = shareAllNotes;
   for (const b of document.querySelectorAll('.export-link')) b.onclick = openExport;
   $('#export-back').onclick = () => show(exportReturn);
   $('#settings-back').onclick = () => {
@@ -730,6 +733,65 @@ async function openSettings() {
   } catch {}
 }
 
+
+
+// ---------- copier / partager le texte d'une note ----------
+function noteMarkdown(n, m = mode, withTranscript = false) {
+  const d = n.detailed || {};
+  const lines = [`# ${n.title}`, `${dateLabel(n.createdAt)} · ${n.theme || 'Autre'}`, ''];
+  const list = (h, arr) => { if (arr?.length) lines.push(`## ${h}`, ...arr.map((x) => `- ${x}`), ''); };
+  if (m === 'long' && n.detailed) {
+    if (d.ideePrincipale) lines.push('## Idée principale', d.ideePrincipale, '');
+    list('Points clés', d.pointsCles);
+    list('Prochaines étapes', d.prochainesEtapes);
+    list('Questions ouvertes', d.questionsOuvertes);
+  } else if (n.summaryShort) lines.push(n.summaryShort, '');
+  if (withTranscript) {
+    const t = (n.segments || []).filter((x) => x.transcript).map((x) => x.transcript).join('\n\n');
+    if (t) lines.push('## Transcription', t, '');
+  }
+  return lines.join('\n').trim() + '\n';
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy'); ta.remove(); return ok;
+  }
+}
+
+async function copyCurrent() {
+  const n = notes.get(current); if (!n) return;
+  if (await copyText(noteMarkdown(n))) {
+    toast(`Copié (${mode === 'long' ? 'version détaillée' : 'version courte'}). Colle-le dans Claude.`);
+    const b = $('#d-copy'); b.classList.add('done'); setTimeout(() => b.classList.remove('done'), 1500);
+  } else toast('Copie impossible : utilise Partager.');
+}
+
+async function shareCurrent() {
+  const n = notes.get(current); if (!n) return;
+  const text = noteMarkdown(n);
+  if (navigator.share) {
+    try { await navigator.share({ title: n.title, text }); } catch (e) { if (e.name !== 'AbortError') toast('Partage impossible.'); }
+  } else if (await copyText(text)) toast('Partage indisponible ici : texte copié à la place.');
+}
+
+async function shareAllNotes() {
+  const arr = [...notes.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  if (!arr.length) { toast('Aucune note.'); return; }
+  const md = `# Mes-Mots — ${arr.length} notes (export du ${fmtDate.format(Date.now())})\n\n` +
+    arr.map((n) => noteMarkdown(n, 'long', true).replace(/^# /, '## ').replace(/\n## /g, '\n### ')).join('\n---\n\n');
+  const d = new Date(), name = `mes-mots_${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.md`;
+  const file = new File([md], name, { type: 'text/markdown' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
 
 // ---------- export des audios (sans Firebase) ----------
 let exportReturn = 'home';

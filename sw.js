@@ -1,5 +1,5 @@
 // Cache de l'app pour un lancement instantané (et hors ligne).
-const CACHE = 'mesmots-v1.6.1';
+const CACHE = 'mesmots-v1.7.0';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 const SDK = 'https://www.gstatic.com/firebasejs/';
 

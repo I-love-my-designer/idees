@@ -91,6 +91,14 @@
       <button data-mode="short" class="on">Court</button>
       <button data-mode="long">Détaillé</button>
     </div>
+    <div class="actions">
+      <button id="d-copy" class="icon-btn" aria-label="Copier le texte">
+        <svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
+      </button>
+      <button id="d-share" class="icon-btn" aria-label="Partager">
+        <svg viewBox="0 0 24 24"><path d="M12 3v13"/><path d="M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>
+      </button>
+    </div>
   </header>
   <div class="detail-body">
     <textarea id="d-title" class="title-input" rows="1" spellcheck="false"></textarea>
@@ -134,6 +142,7 @@
     <p id="s-account" class="muted small"></p>
     <p id="s-storage" class="muted small"></p>
     <button class="btn primary export-link">Exporter les audios</button>
+    <button id="s-export-notes" class="btn ghost">Partager toutes les notes (fichier texte)</button>
     <button id="s-delete-audio" class="btn ghost">Supprimer tous les audios de cet appareil</button>
     <button id="s-logout" class="btn ghost">Se déconnecter</button>
     <button id="s-reset-config" class="btn ghost danger small">Changer de projet Firebase</button>

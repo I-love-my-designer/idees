@@ -1,7 +1,7 @@
 // Mes-Mots — notes vocales synthétisées
 import { FIREBASE_CONFIG } from './config.js';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
 const THEMES = ['Artistique', 'Pratique', 'Web app', 'Autre'];
 // Essayés dans l'ordre si le modèle n'est pas disponible (le premier qui marche est retenu).
@@ -79,12 +79,16 @@ function loadConfig() {
 
 function parseConfigSnippet(text) {
   const keys = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
+  // nettoie guillemets typographiques et caractères invisibles (copier-coller iPhone)
+  text = text.replace(/[\u201C\u201D\u201E\u00AB\u00BB]/g, '"').replace(/[\u2018\u2019]/g, "'").replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ');
   const cfg = {};
   for (const k of keys) {
     const m = text.match(new RegExp(`["']?${k}["']?\\s*:\\s*["']([^"']+)["']`));
     if (m) cfg[k] = m[1];
   }
   if (!cfg.apiKey || !cfg.projectId || !cfg.appId) throw new Error('Il manque apiKey, projectId ou appId.');
+  for (const k of Object.keys(cfg)) cfg[k] = cfg[k].trim();
+  if (!/^AIza[0-9A-Za-z_-]{35}$/.test(cfg.apiKey)) throw new Error(`La clé apiKey semble incomplète (${cfg.apiKey.length} caractères au lieu de 39). Utilise le bouton Copier de Firebase.`);
   if (!cfg.authDomain) cfg.authDomain = `${cfg.projectId}.firebaseapp.com`;
   return cfg;
 }
@@ -124,8 +128,18 @@ async function initFirebase(cfg) {
   ai = fb.getAI(app, { backend: new fb.GoogleAIBackend() });
 }
 
+function resetConfig() {
+  if (!confirm('Oublier la configuration Firebase enregistrée et en coller une nouvelle ?')) return;
+  localStorage.removeItem('firebaseConfig');
+  localStorage.removeItem('workingModel');
+  location.reload();
+}
+
 function loginScreen() {
   show('login');
+  const cfg = loadConfig();
+  $('#login-project').textContent = cfg ? `Projet Firebase : ${cfg.projectId}` : '';
+  $('#login-reset').hidden = !!FIREBASE_CONFIG?.apiKey; // config intégrée : rien à changer
   const err = $('#login-error');
   const go = async (create) => {
     err.textContent = '';
@@ -140,6 +154,8 @@ function loginScreen() {
         c.includes('invalid-credential') || c.includes('wrong-password') ? 'E-mail ou mot de passe incorrect.' :
         c.includes('email-already-in-use') ? 'Ce compte existe déjà : connecte-toi.' :
         c.includes('operation-not-allowed') ? 'Active « E-mail/Mot de passe » dans Firebase → Authentication.' :
+        c.includes('api-key-not-valid') ? 'Clé Firebase refusée : touche « Changer de projet Firebase » ci-dessous et colle de nouveau la config.' :
+        c.includes('configuration-not-found') ? 'Authentication n’est pas encore activé dans ce projet Firebase (Authentication → Commencer).' :
         c.includes('network') ? 'Pas de connexion internet.' : (e.message || String(e));
     }
   };
@@ -679,10 +695,8 @@ function bindUi() {
     toast('Audios supprimés.');
     openSettings();
   };
-  $('#s-reset-config').onclick = () => {
-    if (!confirm('Oublier la configuration Firebase actuelle ?')) return;
-    localStorage.removeItem('firebaseConfig'); location.reload();
-  };
+  $('#s-reset-config').onclick = resetConfig;
+  $('#login-reset').onclick = resetConfig;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && rec.mr && rec.mr.state === 'recording' && rec.wake?.released) {
       navigator.wakeLock?.request('screen').then((w) => (rec.wake = w)).catch(() => {});
@@ -694,7 +708,7 @@ async function openSettings() {
   show('settings');
   $('#s-model').value = localStorage.getItem('model') || '';
   $('#s-model').placeholder = localStorage.getItem('workingModel') || 'automatique';
-  $('#s-account').textContent = user ? `Connecté : ${user.email}` : '';
+  $('#s-account').textContent = (user ? `Connecté : ${user.email}` : '') + (loadConfig() ? ` · projet ${loadConfig().projectId}` : '');
   $('#s-version').textContent = VERSION;
   try {
     const est = await navigator.storage?.estimate?.();

@@ -1,7 +1,7 @@
 // Mes-Mots — notes vocales synthétisées
 import { FIREBASE_CONFIG } from './config.js';
 
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
 const THEMES = ['Artistique', 'Pratique', 'Web app', 'Autre'];
 // Essayés dans l'ordre si le modèle n'est pas disponible (le premier qui marche est retenu).
@@ -339,9 +339,16 @@ function applySummary(note, r) {
   return patch;
 }
 
-async function processNote(id) {
-  if (processing.has(id)) return;
+// Une seule synthèse à la fois (quota Gemini gratuit) : les autres attendent leur tour.
+let aiQueue = Promise.resolve();
+function processNote(id) {
+  if (processing.has(id)) return aiQueue;
   processing.add(id);
+  aiQueue = aiQueue.then(() => processNoteNow(id));
+  return aiQueue;
+}
+
+async function processNoteNow(id) {
   try {
     let note = notes.get(id);
     if (!note) return;
@@ -576,6 +583,13 @@ function render() {
 function renderList() {
   const q = norm($('#search').value.trim());
   renderProjectSelects();
+  const failed = [...notes.values()].filter((n) => n.status === 'error');
+  const fb_ = $('#failed');
+  fb_.hidden = !failed.length;
+  if (failed.length) {
+    fb_.innerHTML = `<span>⚠︎ ${failed.length} note${failed.length > 1 ? 's' : ''} sans synthèse</span><button class="btn primary small">Tout réessayer</button>`;
+    fb_.querySelector('button').onclick = () => { for (const n of failed) { saveNote(n.id, { status: 'processing', error: null }); processNote(n.id); } };
+  }
   let arr = [...notes.values()];
   if (projectFilter === NONE) arr = arr.filter((n) => !n.project);
   else if (projectFilter !== ALL) arr = arr.filter((n) => n.project === projectFilter);
@@ -746,6 +760,11 @@ function bindUi() {
     saveNote(current, { project: v || null });
   };
   $('#s-reader-create').onclick = createReader;
+  $('#s-import').onclick = () => $('#import-input').click();
+  $('#import-input').onchange = async (e) => {
+    const files = [...e.target.files]; e.target.value = '';
+    try { await importFiles(files); } catch (err) { console.error(err); toast('Import impossible : ' + (err.message || err)); }
+  };
   $('#s-reader-copy').onclick = async () => { if (await copyText($('#s-reader-key').value)) toast('Clé copiée : colle-la dans Claude.'); };
   $('#s-reader-revoke').onclick = revokeReaders;
   $('#d-theme').onchange = (e) => saveNote(current, { theme: e.target.value, themeSource: 'user' });
@@ -847,6 +866,77 @@ async function revokeReaders() {
     showReader();
     toast('Accès retiré.');
   } catch (e) { toast('Erreur : ' + (e.code || e.message)); }
+}
+
+
+// ---------- import d'audios (ex. exportés de l'ancienne app) ----------
+// Nom attendu : mes-mots_2026-11-30_19h45 Sono-Pool.m4a → date/heure + projet « Sono-Pool »
+function parseImportName(name) {
+  const base = name.replace(/\.[a-z0-9]+$/i, '');
+  const m = base.match(/(\d{4})-(\d{2})-(\d{2})[_ T](\d{2})[h:](\d{2})(?:[ _-]+(.*))?$/i);
+  if (!m) return { startedAt: null, project: null };
+  const [, y, mo, d, h, mi, rest] = m;
+  const startedAt = new Date(+y, +mo - 1, +d, +h, +mi).getTime();
+  const project = (rest || '').replace(/\(interrompu\)/i, '').replace(/[_]+/g, ' ').trim() || null;
+  return { startedAt, project };
+}
+
+async function fileHash(file) {
+  const head = await file.slice(0, 65536).arrayBuffer();
+  const buf = await crypto.subtle.digest('SHA-256', new Uint8Array([...new TextEncoder().encode(file.size + ':'), ...new Uint8Array(head)]));
+  return Array.from(new Uint8Array(buf).slice(0, 10), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function audioDuration(blob) {
+  return new Promise((res) => {
+    const a = new Audio(); const url = URL.createObjectURL(blob);
+    const done = (v) => { URL.revokeObjectURL(url); res(v); };
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => done(isFinite(a.duration) ? Math.round(a.duration) : Math.round(blob.size / 6000));
+    a.onerror = () => done(Math.round(blob.size / 6000));
+    setTimeout(() => done(Math.round(blob.size / 6000)), 1500);
+    a.src = url;
+  });
+}
+
+async function importFiles(files) {
+  files = [...files].sort((a, b) => a.name.localeCompare(b.name));
+  if (!files.length) return;
+  const existingSegs = new Set([...notes.values()].flatMap((n) => (n.segments || []).map((s) => s.id)));
+  let added = 0, skipped = 0;
+  const ids = [];
+  for (const f of files) {
+    const segId = 'imp_' + await fileHash(f);
+    if (existingSegs.has(segId)) { skipped++; continue; }
+    existingSegs.add(segId);
+    const { startedAt, project } = parseImportName(f.name);
+    const t = startedAt || f.lastModified || Date.now();
+    let proj = null;
+    if (project) {
+      proj = allProjects().find((p) => norm(p) === norm(project)) || project;
+      if (!projectNames.some((p) => norm(p) === norm(proj))) {
+        projectNames = [...projectNames, proj];
+        fb.setDoc(metaRef(), { names: projectNames }).catch(() => {});
+      }
+    }
+    const mime = (f.type || (/\.webm$/i.test(f.name) ? 'audio/webm' : /\.mp3$/i.test(f.name) ? 'audio/mpeg' : /\.wav$/i.test(f.name) ? 'audio/wav' : 'audio/mp4')).split(';')[0];
+    const blob = new Blob([await f.arrayBuffer()], { type: mime });
+    await idb.put('audio', segId, { blob, mime });
+    const id = fb.doc(notesCol()).id;
+    saveNote(id, {
+      title: `Idée du ${fmtShort.format(t)} à ${fmtTime.format(t)}`,
+      titleSource: 'none', theme: 'Autre', themeSource: 'none', project: proj,
+      createdAt: t, openedAt: t, importedFrom: f.name,
+      segments: [{ id: segId, startedAt: t, durationSec: await audioDuration(blob), transcript: null, hasAudio: true }],
+      status: 'processing', summaryShort: '', detailed: null, error: null,
+    });
+    ids.push(id); added++;
+  }
+  toast(added
+    ? `${added} audio${added > 1 ? 's' : ''} importé${added > 1 ? 's' : ''}${skipped ? `, ${skipped} déjà présent${skipped > 1 ? 's' : ''}` : ''}. Synthèses une par une…`
+    : 'Ces audios sont déjà importés.', 5000);
+  show('home');
+  for (const id of ids) processNote(id);
 }
 
 // ---------- copier / partager le texte d'une note ----------

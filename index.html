@@ -66,6 +66,7 @@
     </select>
   </div>
   <div id="recover" class="banner" hidden></div>
+  <div id="failed" class="banner err" hidden></div>
   <ul id="list" class="list"></ul>
   <p id="empty" class="muted center-text" hidden>Aucune idée pour l'instant.<br>Appuie sur le bouton et parle.</p>
   <div class="fab-wrap">
@@ -158,6 +159,8 @@
     </div>
     <p id="s-storage" class="muted small"></p>
     <button class="btn primary export-link">Exporter les audios</button>
+    <button id="s-import" class="btn primary">Importer des audios (Fichiers)</button>
+    <input id="import-input" type="file" accept="audio/*,.m4a,.mp3,.wav,.webm,.ogg,.aac" multiple hidden>
     <button id="s-export-notes" class="btn ghost">Partager toutes les notes (fichier texte)</button>
     <button id="s-delete-audio" class="btn ghost">Supprimer tous les audios de cet appareil</button>
     <button id="s-logout" class="btn ghost">Se déconnecter</button>

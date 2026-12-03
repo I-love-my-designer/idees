@@ -1,5 +1,5 @@
 // Cache de l'app pour un lancement instantané (et hors ligne).
-const CACHE = 'mesmots-v1.1.0';
+const CACHE = 'mesmots-v1.2.0';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 const SDK = 'https://www.gstatic.com/firebasejs/';
 
@@ -22,7 +22,10 @@ self.addEventListener('fetch', (e) => {
   }
   if (url.origin !== location.origin) return;
   // fichiers de l'app : réseau d'abord (mises à jour), cache si hors ligne
+  // (si le site renvoie une erreur, ex. 404 pendant un renommage, on garde la version en cache)
+  const fromCache = () => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match('index.html'));
   e.respondWith(fetch(req).then((res) => {
+    if (!res.ok) return fromCache().then((r) => r || res);
     const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); return res;
-  }).catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match('index.html'))));
+  }).catch(fromCache));
 });

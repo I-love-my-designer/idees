@@ -1,7 +1,7 @@
 // Mes-Mots — notes vocales synthétisées
 import { FIREBASE_CONFIG } from './config.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
 const THEMES = ['Artistique', 'Pratique', 'Web app', 'Autre'];
 // Essayés dans l'ordre si le modèle n'est pas disponible (le premier qui marche est retenu).
@@ -66,6 +66,7 @@ const idb = (() => {
     put: (store, k, v) => tx(store, 'readwrite', (s) => s.put(v, k)),
     del: (store, k) => tx(store, 'readwrite', (s) => s.delete(k)),
     keys: (store) => tx(store, 'readonly', (s) => s.getAllKeys()),
+    all: (store) => tx(store, 'readonly', (s) => s.getAll()),
     clear: (store) => tx(store, 'readwrite', (s) => s.clear()),
   };
 })();
@@ -663,6 +664,8 @@ function bindUi() {
   $('#d-theme').onchange = (e) => saveNote(current, { theme: e.target.value, themeSource: 'user' });
 
   $('#open-settings').onclick = openSettings;
+  for (const b of document.querySelectorAll('.export-link')) b.onclick = openExport;
+  $('#export-back').onclick = () => show(exportReturn);
   $('#settings-back').onclick = () => {
     const v = $('#s-model').value.trim();
     if (v) localStorage.setItem('model', v); else localStorage.removeItem('model');
@@ -698,6 +701,61 @@ async function openSettings() {
     const persisted = await navigator.storage?.persisted?.();
     if (est) $('#s-storage').textContent = `Stockage local utilisé : ${(est.usage / 1e6).toFixed(1)} Mo${persisted ? ' (protégé)' : ''}`;
   } catch {}
+}
+
+
+// ---------- export des audios (sans Firebase) ----------
+let exportReturn = 'home';
+const extFor = (mime) => /webm/.test(mime) ? 'webm' : /ogg/.test(mime) ? 'ogg' : /mpeg|mp3/.test(mime) ? 'mp3' : /wav/.test(mime) ? 'wav' : 'm4a';
+const timeFromSegId = (id) => { const t = parseInt(String(id).replace(/^seg_/, '').slice(0, -6), 36); return t > 1e12 && t < 4e12 ? t : null; };
+const pad = (n) => String(n).padStart(2, '0');
+const fileStamp = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}h${pad(d.getMinutes())}`; };
+
+async function collectAudios() {
+  const out = [];
+  for (const store of ['audio', 'drafts']) {
+    const keys = await idb.keys(store).catch(() => []);
+    for (const k of keys) {
+      const r = await idb.get(store, k).catch(() => null);
+      if (!r?.blob) continue;
+      const mime = (r.mime || r.blob.type || 'audio/mp4').split(';')[0];
+      const t = r.startedAt || timeFromSegId(k) || Date.now();
+      const seg = [...notes.values()].flatMap((n) => (n.segments || []).map((s) => ({ s, n }))).find((x) => x.s.id === k);
+      const title = seg?.n?.title ? ' ' + seg.n.title.replace(/[\\/:*?"<>|]+/g, '').slice(0, 40) : '';
+      out.push({ key: k, store, t, size: r.blob.size, file: new File([r.blob], `mes-mots_${fileStamp(t)}${title}${store === 'drafts' ? ' (interrompu)' : ''}.${extFor(mime)}`, { type: mime }) });
+    }
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+async function shareFiles(files) {
+  if (navigator.canShare?.({ files })) {
+    try { await navigator.share({ files }); return true; }
+    catch (e) { if (e.name === 'AbortError') return true; console.warn(e); }
+  }
+  // repli : téléchargement classique
+  for (const f of files) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(f); a.download = f.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return true;
+}
+
+async function openExport() {
+  exportReturn = [...document.querySelectorAll('.screen')].find((s) => !s.hidden)?.id || 'home';
+  show('export');
+  const list = $('#export-list');
+  list.innerHTML = '<p class="muted small"><span class="spinner"></span>Recherche des audios…</p>';
+  const items = await collectAudios();
+  $('#export-all').hidden = items.length < 2;
+  if (!items.length) { list.innerHTML = '<p class="muted">Aucun audio sur cet appareil.</p>'; return; }
+  list.innerHTML = items.map((it, i) => `<div class="segment"><div class="h"><span>${dateLabel(it.t)} · ${it.size > 1e6 ? (it.size / 1e6).toFixed(1) + " Mo" : Math.max(1, Math.round(it.size / 1e3)) + " Ko"}</span>
+    <button class="btn ghost small" data-i="${i}">Partager</button></div><div class="muted small">${esc(it.file.name)}</div></div>`).join('');
+  list.onclick = (e) => { const b = e.target.closest('button[data-i]'); if (b) shareFiles([items[+b.dataset.i].file]); };
+  $('#export-all').onclick = () => shareFiles(items.map((it) => it.file));
 }
 
 // ---------- démarrage ----------

@@ -23,6 +23,7 @@
   <textarea id="setup-input" rows="9" placeholder="const firebaseConfig = { apiKey: &quot;…&quot;, … };"></textarea>
   <button id="setup-save" class="btn primary">Enregistrer</button>
   <p id="setup-error" class="error"></p>
+  <button type="button" class="linkbtn export-link">Exporter les audios de cet appareil</button>
 </section>
 
 <!-- Connexion -->
@@ -36,6 +37,7 @@
     <button type="button" id="login-create" class="btn ghost">Créer mon compte</button>
   </form>
   <p id="login-error" class="error"></p>
+  <button type="button" class="linkbtn export-link">Exporter les audios de cet appareil</button>
 </section>
 
 <!-- Accueil -->
@@ -127,10 +129,27 @@
     </label>
     <p id="s-account" class="muted small"></p>
     <p id="s-storage" class="muted small"></p>
+    <button class="btn primary export-link">Exporter les audios</button>
     <button id="s-delete-audio" class="btn ghost">Supprimer tous les audios de cet appareil</button>
     <button id="s-logout" class="btn ghost">Se déconnecter</button>
     <button id="s-reset-config" class="btn ghost danger small">Changer de projet Firebase</button>
     <p class="muted small">Version <span id="s-version"></span></p>
+  </div>
+</section>
+
+<!-- Export des audios (fonctionne sans config ni connexion) -->
+<section id="export" class="screen" hidden>
+  <header class="top">
+    <button id="export-back" class="icon-btn" aria-label="Retour">
+      <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <h2>Exporter les audios</h2>
+    <span></span>
+  </header>
+  <div class="detail-body">
+    <p class="muted small">Touche « Partager », puis « Enregistrer dans Fichiers » pour garder l'audio sur ton iPhone.</p>
+    <button id="export-all" class="btn primary wide">Tout partager</button>
+    <div id="export-list"></div>
   </div>
 </section>
 

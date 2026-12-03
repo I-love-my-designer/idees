@@ -1,7 +1,7 @@
-// Idées — notes vocales synthétisées
+// Mes-Mots — notes vocales synthétisées
 import { FIREBASE_CONFIG } from './config.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
 const THEMES = ['Artistique', 'Pratique', 'Web app', 'Autre'];
 // Essayés dans l'ordre si le modèle n'est pas disponible (le premier qui marche est retenu).

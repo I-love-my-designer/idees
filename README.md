@@ -1,4 +1,4 @@
-# Idées — notes vocales synthétisées
+# Mes-Mots — notes vocales synthétisées
 
 PWA personnelle : un gros bouton pour parler, l'IA (Gemini, gratuit) transcrit, nettoie les « euh », trouve un titre, un thème et fait un compte-rendu court ou détaillé.
 
@@ -6,13 +6,13 @@ PWA personnelle : un gros bouton pour parler, l'IA (Gemini, gratuit) transcrit, 
 
 Dans la [console Firebase](https://console.firebase.google.com) :
 
-1. **Projet** : crée un projet (ou prends un existant). Google Analytics inutile.
-2. **App Web** : Paramètres du projet (roue dentée) → « Tes applications » → icône `</>` → nom « Idées » → copie le bloc `const firebaseConfig = { … }`.
+1. **Projet** : crée un projet nommé « mes-mots ». Google Analytics inutile.
+2. **App Web** : Paramètres du projet (roue dentée) → « Tes applications » → icône `</>` → nom « Mes-Mots » → copie le bloc `const firebaseConfig = { … }`.
 3. **Authentication** → Commencer → Méthode de connexion → **Adresse e-mail/Mot de passe** → Activer.
 4. **Firestore Database** → Créer une base → mode production → région `europe-west`. Onglet **Règles** → colle le contenu de `firestore.rules` → Publier.
 5. **AI Logic** → Commencer → choisis **Gemini Developer API** (gratuit, sans carte bancaire).
 6. Ouvre l'app, colle le bloc `firebaseConfig` à l'écran « Configuration », puis **Créer mon compte**.
-7. Sur iPhone : Safari → Partager → **Sur l'écran d'accueil**. Connecte-toi une fois dans l'app installée.
+7. Sur iPhone : Safari → Partager → **Sur l'écran d'accueil**. Connecte-toi une fois dans l'app installée. (Si l'ancienne icône « Idées » est déjà sur l'écran d'accueil, supprime-la et ajoute-la de nouveau pour voir le nouveau nom.)
 
 ## Bon à savoir
 

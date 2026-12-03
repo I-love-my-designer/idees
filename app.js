@@ -1,7 +1,7 @@
 // Mes-Mots — notes vocales synthétisées
 import { FIREBASE_CONFIG } from './config.js';
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
 const THEMES = ['Artistique', 'Pratique', 'Web app', 'Autre'];
 // Essayés dans l'ordre si le modèle n'est pas disponible (le premier qui marche est retenu).
@@ -774,9 +774,19 @@ async function openExport() {
 
 // ---------- démarrage ----------
 async function main() {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
+    // une nouvelle version prend la main : on recharge une fois (jamais pendant un enregistrement)
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded || rec.mr) return;
+      reloaded = true; location.reload();
+    });
+  }
   navigator.storage?.persist?.().catch(() => {});
   bindUi();
+  for (const el of document.querySelectorAll('.app-version')) el.textContent = VERSION;
   const cfg = loadConfig();
   if (!cfg) { setupScreen(); return; }
   try {

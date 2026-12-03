@@ -1,7 +1,7 @@
 // Mes-Mots — notes vocales synthétisées
 import { FIREBASE_CONFIG } from './config.js';
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
 const THEMES = ['Artistique', 'Pratique', 'Web app', 'Autre'];
 // Essayés dans l'ordre si le modèle n'est pas disponible (le premier qui marche est retenu).
@@ -255,7 +255,8 @@ async function callModel(parts) {
       const msg = String(e?.message || e);
       console.warn('Modèle', name, 'échec :', msg);
       if (!navigator.onLine) break; // inutile d'essayer les autres
-      if (/API has not been used|disabled|SERVICE_DISABLED|firebasevertexai|firebaseml/i.test(msg)) break;
+      // erreurs de projet (clé, App Check, API désactivée) : inutile d'essayer d'autres modèles
+      if (/\[(400|401|403) |App Check|API has not been used|SERVICE_DISABLED|PERMISSION_DENIED|API_KEY/i.test(msg)) break;
     }
   }
   throw lastErr;
@@ -350,10 +351,13 @@ async function regenerate(id) {
 
 function aiErrorText(e) {
   const m = String(e?.message || e);
+  const raw = ` [Détail : ${m.replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 220)}]`;
   if (!navigator.onLine) return 'Hors ligne : la synthèse se fera dès le retour du réseau.';
-  if (/quota|429|RESOURCE_EXHAUSTED/i.test(m)) return 'Quota gratuit de Gemini atteint pour le moment. Réessaie plus tard.';
-  if (/API has not been used|SERVICE_DISABLED|firebasevertexai|firebaseml|api-not-enabled/i.test(m)) return 'Firebase AI Logic n’est pas activé sur ton projet (console Firebase → AI Logic → Commencer).';
-  return 'La synthèse a échoué : ' + m.slice(0, 160);
+  if (/App Check/i.test(m)) return 'Google bloque l’IA car « App Check » est imposé sur ton projet. Console Firebase → App Check → onglet API → Firebase AI Logic → « Ne plus appliquer ».' + raw;
+  if (/quota|\[429 |RESOURCE_EXHAUSTED/i.test(m)) return 'Quota gratuit de Gemini atteint pour le moment. Réessaie plus tard.' + raw;
+  if (/API has not been used|SERVICE_DISABLED|api-not-enabled/i.test(m)) return 'Firebase AI Logic n’est pas activé sur ton projet (console Firebase → AI Logic → Commencer).' + raw;
+  if (/\[404 |not found/i.test(m)) return 'Modèle Gemini introuvable. Indique un autre modèle dans Réglages.' + raw;
+  return 'La synthèse a échoué.' + raw;
 }
 
 async function resumePending() {
